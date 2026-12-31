@@ -194,6 +194,13 @@ export component MainWindow inherits Window {
         Text { text: Math.round(root.zoom * 10) / 10 + "×"; color: #ffffff; font-size: 14px; }
     }
 
+    if !root.recording: TonalIconButton {
+        x: parent.width - self.width - 16px;
+        y: 24px;
+        icon: @image-url("icons/pipe.svg");
+        clicked => { root.open-pipe(); }
+    }
+
     // QR result card (Material tonal surface)
     if root.qr-text != "": Rectangle {
         x: 16px;
@@ -221,13 +228,6 @@ export component MainWindow inherits Window {
             }
         }
         TouchArea { clicked => { root.dismiss-qr(); } }
-    }
-
-    if !root.recording: TonalIconButton {
-        x: parent.width - self.width - 16px;
-        y: 24px;
-        icon: @image-url("icons/pipe.svg");
-        clicked => { root.open-pipe(); }
     }
 
     if Pipe.open: PipeScreen {

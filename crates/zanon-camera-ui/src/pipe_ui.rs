@@ -569,6 +569,9 @@ impl<H: Host> Worker<H> {
             msg.push_str(&format!(", {failed} could not be read"));
         }
         toast(&self.weak, msg);
+        if self.editor.is_some() {
+            return self.show_result(); // a picture is still being edited
+        }
         self.open.store(false, Ordering::Relaxed);
         let _ = self.weak.upgrade_in_event_loop(|ui| ui.global::<Pipe>().invoke_close());
     }

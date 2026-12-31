@@ -28,7 +28,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::BadFrame => write!(f, "frame size does not match its pixel data"),
-            Error::Encode(e) => write!(f, "encode: {e}"),
+            Error::Encode(e) => write!(f, "{e}"),
         }
     }
 }
