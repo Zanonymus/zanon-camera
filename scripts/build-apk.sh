@@ -7,7 +7,7 @@ BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
 PLATFORM_JAR=${ANDROID_JAR:-$(ls -d "$ANDROID_HOME"/platforms/android-*/android.jar | sort -V | tail -1)}
 VERSION=${1:-0.1.0}
 CODE=${2:-1}
-OUT=dist; WORK=target/apk
+OUT=dist; WORK=${WORK:-target/apk}
 rm -rf "$WORK"; mkdir -p "$OUT" "$WORK/res"
 
 ABIS=${ABIS:-"arm64-v8a"}   # add x86_64 for the emulator
