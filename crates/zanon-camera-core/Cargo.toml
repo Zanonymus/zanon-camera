@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 rqrr = "0.11.0"
+ab_glyph = "0.2.32"
 
 [dev-dependencies]
 kamadak-exif = "0.6.1"
