@@ -7,8 +7,10 @@ use std::time::Duration;
 
 use slint::{ComponentHandle, SharedPixelBuffer};
 use zanon_camera_core::capture::encode_jpeg;
+use zanon_camera_core::pipe::{pipe_frame, FallbackDecoder, Format};
 use zanon_camera_core::qr;
-use zanon_camera_ui::{rgb, MainWindow, Theme};
+use zanon_camera_ui::pipe_ui::{self, Host, PipeHandle};
+use zanon_camera_ui::{rgb, MainWindow, Pipe, Theme};
 
 enum Cmd {
     Shutter,
@@ -74,7 +76,60 @@ fn start_recording(cam: &camera::Camera, audio: bool) -> Result<(recorder::Recor
     }
 }
 
-fn camera_thread(weak: slint::Weak<MainWindow>, rx: mpsc::Receiver<Cmd>) {
+/// Pictures behind content URIs, for the image pipe.
+struct Gallery;
+
+impl Host for Gallery {
+    fn load(&self, source: &str) -> Result<Vec<u8>, String> {
+        jni_util::read_uri(source).ok_or_else(|| "the other app does not let us read it".into())
+    }
+
+    fn save(&self, data: &[u8], format: Format) -> Result<String, String> {
+        let name = format!("PIPE_{:05}.{}", next_number("pipe"), format.extension());
+        jni_util::save_image(&name, format.mime(), "Pictures/Camera", data).ok_or_else(|| "the gallery refused the picture".into())
+    }
+
+    fn pick(&self) -> Vec<String> {
+        jni_util::pick_pictures();
+        Vec::new()
+    }
+
+    fn share(&self, saved: &[String], format: Format) -> Option<Result<(), String>> {
+        Some(if jni_util::share(saved, format.mime()) { Ok(()) } else { Err("no app can take it".into()) })
+    }
+
+    fn can_share(&self) -> bool {
+        true
+    }
+
+    fn describe(&self, _: &str) -> String {
+        "Saved to gallery".into()
+    }
+
+    fn fallback(&self) -> Option<FallbackDecoder> {
+        Some(jni_util::decode_bitmap)
+    }
+}
+
+/// Handles what MainActivity queued: shared or picked pictures and the back button.
+fn handle_events(ui: &MainWindow, pipe: &PipeHandle) {
+    while let Some(mut event) = jni_util::next_event() {
+        match event.remove(0).as_str() {
+            "back" if pipe.is_open() => ui.global::<Pipe>().invoke_close(),
+            "back" => jni_util::finish_activity(),
+            kind => pipe.open(event, kind == "received"),
+        }
+    }
+}
+
+fn camera_thread(weak: slint::Weak<MainWindow>, rx: mpsc::Receiver<Cmd>, pipe: PipeHandle) {
+    // Someone who only shares a picture into the app is not asked for the camera.
+    while pipe.is_open() && !jni_util::has_camera_permission() {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    if !jni_util::has_camera_permission() {
+        jni_util::request_camera_permission();
+    }
     if !jni_util::has_camera_permission() {
         let _ = weak.upgrade_in_event_loop(|ui| ui.set_status("Camera access is needed to take photos.\nAllow it in the permission prompt, or in Settings > Apps > Camera.".into()));
     }
@@ -97,6 +152,11 @@ fn camera_thread(weak: slint::Weak<MainWindow>, rx: mpsc::Receiver<Cmd>) {
     let mut luma = 128u32;
     let mut tick = 0u32;
     loop {
+        if pipe.is_open() && rec.is_none() {
+            // The page covers the preview.
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        }
         match rx.try_recv() {
             Ok(Cmd::Flip) if rec.is_none() => {
                 front = !front;
@@ -174,17 +234,23 @@ fn camera_thread(weak: slint::Weak<MainWindow>, rx: mpsc::Receiver<Cmd>) {
                     std::thread::sleep(Duration::from_millis(450));
                 }
                 let mut thumb = None;
+                let shrink = pipe.photo_settings();
+                let format = shrink.as_ref().map_or(Format::Jpeg, |s| s.format);
                 let uri = cam.request_still().ok().and_then(|_| cam.take_still()).and_then(|f| {
                     thumb = f.thumbnail(160).rotated(cam.rotation).ok();
-                    let jpeg = encode_jpeg(f, cam.rotation, 92).ok()?;
-                    jni_util::save_jpeg(&format!("IMG_{:05}.jpg", next_number("img")), &jpeg)
+                    let data = match &shrink {
+                        Some(s) => pipe_frame(f, cam.rotation, s).ok()?,
+                        None => encode_jpeg(f, cam.rotation, 92).ok()?,
+                    };
+                    let name = format!("IMG_{:05}.{}", next_number("img"), format.extension());
+                    jni_util::save_image(&name, format.mime(), "DCIM/Camera", &data)
                 });
                 if fire {
                     cam.set_torch(flash == FLASH_TORCH);
                 }
                 let saved = uri.is_some();
                 if let Some(u) = uri {
-                    *LAST_URI.lock().unwrap() = Some((u, "image/jpeg"));
+                    *LAST_URI.lock().unwrap() = Some((u, format.mime()));
                 }
                 if let Some(t) = thumb {
                     let buf = SharedPixelBuffer::<zanon_camera_ui::Rgb8Pixel>::clone_from_slice(&t.rgb, t.width, t.height);
@@ -239,8 +305,23 @@ fn android_main(app: slint::android::AndroidApp) {
     slint::android::init(app).unwrap();
     let ui = MainWindow::new().unwrap();
     apply_material_you(&ui);
-    if !jni_util::has_camera_permission() {
-        jni_util::request_camera_permission();
+    let pipe = pipe_ui::start(&ui, Gallery, DATA_DIR.get().map(|d| d.join("pipe.conf")));
+    handle_events(&ui, &pipe);
+    let events = slint::Timer::default();
+    {
+        let (weak, pipe) = (ui.as_weak(), pipe.clone());
+        events.start(slint::TimerMode::Repeated, Duration::from_millis(150), move || {
+            if let Some(ui) = weak.upgrade() {
+                handle_events(&ui, &pipe);
+            }
+        });
+    }
+    {
+        let pipe = pipe.clone();
+        ui.on_open_pipe(move || {
+            let last = LAST_URI.lock().unwrap().clone();
+            pipe.open(last.into_iter().filter(|(_, mime)| mime.starts_with("image/")).map(|(u, _)| u).collect(), false);
+        });
     }
     let (tx, rx) = mpsc::channel();
     let tx2 = tx.clone();
@@ -273,6 +354,8 @@ fn android_main(app: slint::android::AndroidApp) {
         }
     });
     let weak = ui.as_weak();
-    std::thread::spawn(move || camera_thread(weak, rx));
+    std::thread::spawn(move || camera_thread(weak, rx, pipe));
     ui.run().unwrap();
+    // Slint and the camera cannot be set up a second time in one process.
+    std::process::exit(0);
 }

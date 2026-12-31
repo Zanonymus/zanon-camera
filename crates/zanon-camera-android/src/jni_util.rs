@@ -56,13 +56,13 @@ pub fn request_permission(name: &str) {
     });
 }
 
-/// Inserts a JPEG into the shared gallery (DCIM/Camera). Only name, mime type and folder are given:
-/// no location, no date taken.
-pub fn save_jpeg(name: &str, data: &[u8]) -> Option<String> {
+/// Inserts a picture into the shared gallery. Only name, mime type and folder are given: no
+/// location, no date taken.
+pub fn save_image(name: &str, mime: &str, folder: &str, data: &[u8]) -> Option<String> {
     with_env(|env, act| {
         let resolver = env.call_method(act, "getContentResolver", "()Landroid/content/ContentResolver;", &[])?.l()?;
         let values = env.new_object("android/content/ContentValues", "()V", &[])?;
-        for (k, v) in [("_display_name", name), ("mime_type", "image/jpeg"), ("relative_path", "DCIM/Camera")] {
+        for (k, v) in [("_display_name", name), ("mime_type", mime), ("relative_path", folder)] {
             let (k, v) = (env.new_string(k)?, env.new_string(v)?);
             env.call_method(
                 &values,
@@ -97,6 +97,177 @@ pub fn save_jpeg(name: &str, data: &[u8]) -> Option<String> {
         Ok(Some(s))
     })
     .flatten()
+}
+
+fn activity<'a>() -> JObject<'a> {
+    unsafe { JObject::from_raw(ACTIVITY.load(std::sync::atomic::Ordering::SeqCst).cast()) }
+}
+
+fn parse_uri<'a>(env: &mut JNIEnv<'a>, uri: &str) -> jni::errors::Result<JObject<'a>> {
+    let u = env.new_string(uri)?;
+    env.call_static_method("android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;", &[JValue::Object(&u)])?.l()
+}
+
+/// Next event queued by MainActivity: its kind, then content URIs.
+pub fn next_event() -> Option<Vec<String>> {
+    with_env(|env, _| {
+        let arr = env.call_method(activity(), "nextEvent", "()[Ljava/lang/String;", &[])?.l()?;
+        if arr.is_null() {
+            return Ok(None);
+        }
+        let arr = jni::objects::JObjectArray::from(arr);
+        let mut out = Vec::new();
+        for i in 0..env.get_array_length(&arr)? {
+            let s = env.get_object_array_element(&arr, i)?;
+            out.push(env.get_string(&s.into())?.into());
+        }
+        Ok(Some(out))
+    })
+    .flatten()
+}
+
+/// Lets the user choose pictures; the answer arrives as an event.
+pub fn pick_pictures() {
+    with_env(|env, _| env.call_method(activity(), "pick", "()V", &[]).map(|_| ()));
+}
+
+pub fn finish_activity() {
+    with_env(|env, _| env.call_method(activity(), "finish", "()V", &[]).map(|_| ()));
+}
+
+/// Reads everything behind a content URI.
+pub fn read_uri(uri: &str) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::os::fd::FromRawFd;
+    let fd = with_env(|env, act| {
+        let resolver = env.call_method(act, "getContentResolver", "()Landroid/content/ContentResolver;", &[])?.l()?;
+        let (uri, mode) = (parse_uri(env, uri)?, env.new_string("r")?);
+        let pfd = env
+            .call_method(
+                &resolver,
+                "openFileDescriptor",
+                "(Landroid/net/Uri;Ljava/lang/String;)Landroid/os/ParcelFileDescriptor;",
+                &[JValue::Object(&uri), JValue::Object(&mode)],
+            )?
+            .l()?;
+        if pfd.is_null() {
+            return Ok(-1);
+        }
+        env.call_method(&pfd, "detachFd", "()I", &[])?.i()
+    })
+    .filter(|fd| *fd >= 0)?;
+    let mut data = Vec::new();
+    unsafe { std::fs::File::from_raw_fd(fd) }.read_to_end(&mut data).ok()?;
+    Some(data)
+}
+
+/// Opens the system share sheet for pictures we saved.
+pub fn share(uris: &[String], mime: &str) -> bool {
+    with_env(|env, _| {
+        let many = uris.len() > 1;
+        let action = env.new_string(if many { "android.intent.action.SEND_MULTIPLE" } else { "android.intent.action.SEND" })?;
+        let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[JValue::Object(&action)])?;
+        let mime = env.new_string(mime)?;
+        env.call_method(&intent, "setType", "(Ljava/lang/String;)Landroid/content/Intent;", &[JValue::Object(&mime)])?;
+        let key = env.new_string("android.intent.extra.STREAM")?;
+        let list = env.new_object("java/util/ArrayList", "()V", &[])?;
+        let mut clip = JObject::null();
+        let mut first = JObject::null();
+        for u in uris {
+            let uri = parse_uri(env, u)?;
+            env.call_method(&list, "add", "(Ljava/lang/Object;)Z", &[JValue::Object(&uri)])?;
+            // The read permission only covers URIs in the clip data.
+            let item = env.new_object("android/content/ClipData$Item", "(Landroid/net/Uri;)V", &[JValue::Object(&uri)])?;
+            if clip.is_null() {
+                let mimes = env.new_object_array(1, "java/lang/String", &mime)?;
+                let label = env.new_string("")?;
+                clip = env.new_object(
+                    "android/content/ClipData",
+                    "(Ljava/lang/CharSequence;[Ljava/lang/String;Landroid/content/ClipData$Item;)V",
+                    &[JValue::Object(&label), JValue::Object(&mimes), JValue::Object(&item)],
+                )?;
+                first = uri;
+            } else {
+                env.call_method(&clip, "addItem", "(Landroid/content/ClipData$Item;)V", &[JValue::Object(&item)])?;
+            }
+        }
+        if many {
+            env.call_method(
+                &intent,
+                "putParcelableArrayListExtra",
+                "(Ljava/lang/String;Ljava/util/ArrayList;)Landroid/content/Intent;",
+                &[JValue::Object(&key), JValue::Object(&list)],
+            )?;
+        } else {
+            env.call_method(
+                &intent,
+                "putExtra",
+                "(Ljava/lang/String;Landroid/os/Parcelable;)Landroid/content/Intent;",
+                &[JValue::Object(&key), JValue::Object(&first)],
+            )?;
+        }
+        env.call_method(&intent, "setClipData", "(Landroid/content/ClipData;)V", &[JValue::Object(&clip)])?;
+        env.call_method(&intent, "addFlags", "(I)Landroid/content/Intent;", &[JValue::Int(1)])?;
+        let chooser = env
+            .call_static_method(
+                "android/content/Intent",
+                "createChooser",
+                "(Landroid/content/Intent;Ljava/lang/CharSequence;)Landroid/content/Intent;",
+                &[JValue::Object(&intent), JValue::Object(&JObject::null())],
+            )?
+            .l()?;
+        env.call_method(activity(), "startActivity", "(Landroid/content/Intent;)V", &[JValue::Object(&chooser)])?;
+        Ok(())
+    })
+    .is_some()
+}
+
+/// Decodes what the Rust decoders cannot (HEIC, AVIF, ...) with Android's own decoder.
+pub fn decode_bitmap(data: &[u8]) -> Option<image::RgbaImage> {
+    with_env(|env, _| {
+        let bytes = env.byte_array_from_slice(data)?;
+        let len = JValue::Int(data.len() as i32);
+        let bitmap = env
+            .call_static_method(
+                "android/graphics/BitmapFactory",
+                "decodeByteArray",
+                "([BII)Landroid/graphics/Bitmap;",
+                &[JValue::Object(&bytes), JValue::Int(0), len],
+            )?
+            .l()?;
+        if bitmap.is_null() {
+            return Ok(None);
+        }
+        let raw = env.get_raw();
+        let img = unsafe { copy_bitmap(raw, bitmap.as_raw()) };
+        env.call_method(&bitmap, "recycle", "()V", &[])?;
+        Ok(img)
+    })
+    .flatten()
+}
+
+unsafe fn copy_bitmap(env: *mut jni::sys::JNIEnv, bitmap: jni::sys::jobject) -> Option<image::RgbaImage> {
+    const RGBA_8888: i32 = 1;
+    let mut info: ndk_sys::AndroidBitmapInfo = std::mem::zeroed();
+    let mut ptr = std::ptr::null_mut();
+    if ndk_sys::AndroidBitmap_getInfo(env, bitmap, &mut info) != 0
+        || info.format != RGBA_8888
+        || ndk_sys::AndroidBitmap_lockPixels(env, bitmap, &mut ptr) != 0
+    {
+        return None;
+    }
+    let row = info.width as usize * 4;
+    let mut out = Vec::with_capacity(row * info.height as usize);
+    for y in 0..info.height as usize {
+        out.extend_from_slice(std::slice::from_raw_parts(ptr.cast::<u8>().add(y * info.stride as usize), row));
+    }
+    ndk_sys::AndroidBitmap_unlockPixels(env, bitmap);
+    // Bitmaps are stored premultiplied.
+    for p in out.chunks_exact_mut(4).filter(|p| p[3] != 0 && p[3] != 255) {
+        let a = p[3] as u32;
+        p[..3].iter_mut().for_each(|c| *c = (*c as u32 * 255 / a).min(255) as u8);
+    }
+    image::RgbaImage::from_raw(info.width, info.height, out)
 }
 
 /// Opens a MediaStore item in the user's gallery app.
