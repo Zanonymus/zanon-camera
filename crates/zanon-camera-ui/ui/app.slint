@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { TonalIconButton } from "buttons.slint";
+import { TonalIconButton, Chip } from "buttons.slint";
 import { Pipe, PipeScreen } from "pipe.slint";
 
 export { Theme, Pipe }
@@ -33,7 +33,12 @@ export component MainWindow inherits Window {
     in property <string> qr-text;
     in property <string> toast;
     in property <image> last-photo;
-    in-out property <bool> video-mode: false;
+    // 0 photo, 1 video, 2 QR code
+    in-out property <int> mode;
+    property <bool> video-mode: root.mode == 1;
+    // Turns the buttons upright when the phone is held sideways
+    in property <angle> icon-turn;
+    in property <bool> qr-is-link;
     in property <bool> recording: false;
     in property <string> rec-time;
     callback toggle-record();
@@ -47,6 +52,7 @@ export component MainWindow inherits Window {
     callback shutter();
     callback flip();
     callback dismiss-qr();
+    callback open-link(string);
     // Shrink, clean and edit pictures; opens the last photo if there is one.
     callback open-pipe();
     title: "Camera";
@@ -94,7 +100,15 @@ export component MainWindow inherits Window {
         width: parent.width;
         background: @linear-gradient(180deg, #00000000 0%, #000000aa 100%);
 
-        Shutter {
+        if root.mode == 2: Text {
+            y: 40px;
+            height: 84px;
+            text: "Point the camera at a QR code";
+            color: #ffffff;
+            font-size: 16px;
+            vertical-alignment: center;
+        }
+        if root.mode != 2: Shutter {
             x: (parent.width - self.width) / 2;
             y: 40px;
             video: root.video-mode;
@@ -105,26 +119,31 @@ export component MainWindow inherits Window {
         }
         // Photo / Video mode switch
         if !root.recording: HorizontalLayout {
-            y: 138px;
-            height: 32px;
+            y: 130px;
+            height: 48px;
             alignment: center;
-            spacing: 24px;
-            for m[i] in ["PHOTO", "VIDEO"]: Text {
-                text: m;
-                color: (i == 1) == root.video-mode ? #ffffff : #ffffff99;
-                font-size: 13px;
-                font-weight: 700;
-                vertical-alignment: center;
-                TouchArea { clicked => { root.video-mode = (i == 1); } }
+            for m[i] in ["PHOTO", "VIDEO", "QR"]: Rectangle {
+                width: 76px;
+                accessible-role: button;
+                accessible-label: m;
+                accessible-action-default => { root.mode = i; }
+                Text {
+                    text: m;
+                    color: i == root.mode ? #ffffff : #ffffff99;
+                    font-size: 13px;
+                    font-weight: 700;
+                }
+                TouchArea { clicked => { root.mode = i; } }
             }
         }
-        TonalIconButton {
+        if root.mode != 2: TonalIconButton {
             x: parent.width - self.width - 40px;
             y: 54px;
+            turn: root.icon-turn;
             clicked => { root.flip(); }
         }
         // Last photo: opens in the gallery app
-        Rectangle {
+        if root.mode != 2: Rectangle {
             x: 40px;
             y: 54px;
             width: 56px;
@@ -178,6 +197,7 @@ export component MainWindow inherits Window {
     if root.flash-available: TonalIconButton {
         x: 16px;
         y: 24px;
+        turn: root.icon-turn;
         icon: root.flash-mode == 0 ? @image-url("icons/flash-off.svg") : root.flash-mode == 1 ? @image-url("icons/flash-auto.svg") : root.flash-mode == 2 ? @image-url("icons/flash-on.svg") : @image-url("icons/torch.svg");
         clicked => {
             root.flash-mode = Math.mod(root.flash-mode + 1, 4);
@@ -198,7 +218,17 @@ export component MainWindow inherits Window {
         x: parent.width - self.width - 16px;
         y: 24px;
         icon: @image-url("icons/pipe.svg");
+        turn: root.icon-turn;
         clicked => { root.open-pipe(); }
+    }
+
+    if root.mode == 2 && root.qr-text == "": Rectangle {
+        y: (parent.height - 200px - self.height) / 2;
+        width: min(parent.width - 96px, 280px);
+        height: self.width;
+        border-radius: 24px;
+        border-width: 3px;
+        border-color: #ffffffcc;
     }
 
     // QR result card (Material tonal surface)
@@ -206,28 +236,53 @@ export component MainWindow inherits Window {
         x: 16px;
         y: 24px;
         width: parent.width - 32px;
-        height: card.preferred-height + 24px;
+        height: card.preferred-height;
         border-radius: 20px;
         background: Theme.surface-container;
         drop-shadow-blur: 12px;
         drop-shadow-color: #00000066;
+        TouchArea { }
+        clip-source := TextInput { visible: false; read-only: true; text: root.qr-text; }
         card := VerticalLayout {
             padding: 16px;
-            spacing: 8px;
+            spacing: 12px;
             Text {
                 text: "QR code";
                 color: Theme.primary;
                 font-size: 12px;
                 font-weight: 600;
             }
-            Text {
-                text: root.qr-text;
-                color: Theme.on-surface;
-                font-size: 16px;
-                wrap: word-wrap;
+            // The whole text, so a link can be checked before it is opened
+            Flickable {
+                height: min(content.preferred-height, 200px);
+                content-width: self.width;
+                content-height: content.preferred-height;
+                content := Text {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    text: root.qr-text;
+                    color: Theme.on-surface;
+                    font-size: 16px;
+                    wrap: char-wrap;
+                }
+            }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                if root.qr-is-link: Chip { text: "Open"; selected: true; clicked => { root.open-link(root.qr-text); } }
+                Chip {
+                    text: self.copied ? "Copied" : "Copy";
+                    property <bool> copied;
+                    clicked => {
+                        clip-source.select-all();
+                        clip-source.copy();
+                        self.copied = true;
+                    }
+                }
+                Chip { text: "Close"; clicked => { root.dismiss-qr(); } }
             }
         }
-        TouchArea { clicked => { root.dismiss-qr(); } }
     }
 
     if Pipe.open: PipeScreen {

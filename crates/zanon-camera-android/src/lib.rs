@@ -1,6 +1,7 @@
 mod camera;
 mod jni_util;
 mod recorder;
+mod tilt;
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -151,7 +152,17 @@ fn camera_thread(weak: slint::Weak<MainWindow>, rx: mpsc::Receiver<Cmd>, pipe: P
     let mut flash = 0;
     let mut luma = 128u32;
     let mut tick = 0u32;
+    let mut codes = qr::Tracker::default();
+    let mut tilt = tilt::Tilt::start();
+    let mut turn = 0;
     loop {
+        let now = tilt.turn();
+        if now != turn {
+            turn = now;
+            // Counter-turn by the short way, so the icons stay upright for the user.
+            let icons = if turn == 270 { 90.0 } else { -turn as f32 };
+            let _ = weak.upgrade_in_event_loop(move |ui| ui.set_icon_turn(icons));
+        }
         if pipe.is_open() && rec.is_none() {
             // The page covers the preview.
             std::thread::sleep(Duration::from_millis(100));
@@ -208,6 +219,7 @@ fn camera_thread(weak: slint::Weak<MainWindow>, rx: mpsc::Receiver<Cmd>, pipe: P
                     if !audio {
                         jni_util::request_permission(jni_util::MICROPHONE);
                     }
+                    cam.set_video_turn(turn);
                     match start_recording(&cam, audio) {
                         Ok(r) => {
                             if flash == FLASH_ON {
@@ -234,13 +246,14 @@ fn camera_thread(weak: slint::Weak<MainWindow>, rx: mpsc::Receiver<Cmd>, pipe: P
                     std::thread::sleep(Duration::from_millis(450));
                 }
                 let mut thumb = None;
+                let rotation = cam.photo_rotation(turn);
                 let shrink = pipe.photo_settings();
                 let format = shrink.as_ref().map_or(Format::Jpeg, |s| s.format);
                 let uri = cam.request_still().ok().and_then(|_| cam.take_still()).and_then(|f| {
-                    thumb = f.thumbnail(160).rotated(cam.rotation).ok();
+                    thumb = f.thumbnail(160).rotated(rotation).ok();
                     let data = match &shrink {
-                        Some(s) => pipe_frame(f, cam.rotation, s).ok()?,
-                        None => encode_jpeg(f, cam.rotation, 92).ok()?,
+                        Some(s) => pipe_frame(f, rotation, s).ok()?,
+                        None => encode_jpeg(f, rotation, 92).ok()?,
                     };
                     let name = format!("IMG_{:05}.{}", next_number("img"), format.extension());
                     jni_util::save_image(&name, format.mime(), "DCIM/Camera", &data)
@@ -264,7 +277,9 @@ fn camera_thread(weak: slint::Weak<MainWindow>, rx: mpsc::Receiver<Cmd>, pipe: P
             Err(mpsc::TryRecvError::Disconnected) => return,
             Err(mpsc::TryRecvError::Empty) => {}
         }
-        if let Some((frame, video)) = cam.preview_frame(rec.is_some()) {
+        // Reading codes takes a moment, which would cost frames while recording.
+        let scan = rec.is_none() && tick % 6 == 5;
+        if let Some(camera::Preview { frame, video, luma: gray }) = cam.preview_frame(rec.is_some(), scan) {
             tick += 1;
             if let (Some((r, _, started)), Some((nv, ts))) = (rec.as_mut(), video) {
                 r.push_video(&nv, ts);
@@ -279,16 +294,12 @@ fn camera_thread(weak: slint::Weak<MainWindow>, rx: mpsc::Receiver<Cmd>, pipe: P
                 let g = frame.gray();
                 luma = (g.iter().step_by(37).map(|&v| v as u32).sum::<u32>() * 37 / g.len().max(1) as u32).min(255);
             }
-            let code = if tick % 6 == 0 {
-                Some(qr::scan_gray(frame.width as usize, frame.height as usize, &frame.gray()).into_iter().next().unwrap_or_default())
-            } else {
-                None
-            };
+            let code = gray.and_then(|(w, h, px)| codes.update(qr::scan_first(w, h, px)));
             let buf = SharedPixelBuffer::<zanon_camera_ui::Rgb8Pixel>::clone_from_slice(&frame.rgb, frame.width, frame.height);
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 ui.set_preview(slint::Image::from_rgb8(buf));
                 if let Some(code) = code {
-                    ui.set_qr_text(code.into());
+                    zanon_camera_ui::show_code(&ui, code);
                 }
             });
         }
@@ -345,6 +356,12 @@ fn android_main(app: slint::android::AndroidApp) {
     ui.on_open_gallery(|| {
         if let Some((u, mime)) = LAST_URI.lock().unwrap().clone() {
             jni_util::open_in_gallery(&u, mime);
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_open_link(move |link| {
+        if qr::is_link(&link) && !jni_util::open_link(&link) {
+            pipe_ui::toast(&weak, "No app can open this link");
         }
     });
     let weak = ui.as_weak();

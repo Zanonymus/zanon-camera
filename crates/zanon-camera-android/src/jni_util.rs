@@ -270,6 +270,24 @@ unsafe fn copy_bitmap(env: *mut jni::sys::JNIEnv, bitmap: jni::sys::jobject) -> 
     image::RgbaImage::from_raw(info.width, info.height, out)
 }
 
+/// Hands a link to the user's app for it.
+pub fn open_link(link: &str) -> bool {
+    with_env(|env, _| {
+        // Android only knows lower-case schemes, some codes are all upper case.
+        let (scheme, rest) = link.split_once(':').unwrap_or((link, ""));
+        let uri = parse_uri(env, &format!("{}:{rest}", scheme.to_ascii_lowercase()))?;
+        let action = env.new_string("android.intent.action.VIEW")?;
+        let intent = env.new_object(
+            "android/content/Intent",
+            "(Ljava/lang/String;Landroid/net/Uri;)V",
+            &[JValue::Object(&action), JValue::Object(&uri)],
+        )?;
+        env.call_method(activity(), "startActivity", "(Landroid/content/Intent;)V", &[JValue::Object(&intent)])?;
+        Ok(())
+    })
+    .is_some()
+}
+
 /// Opens a MediaStore item in the user's gallery app.
 pub fn open_in_gallery(uri: &str, mime: &str) {
     with_env(|env, _app| {

@@ -4,6 +4,11 @@ Privacy-first camera app by [Zanonymus](https://github.com/Zanonymus). Rust + Sl
 
 Goals: metadata is never recorded (frames are encoded by us straight from the sensor, rotation baked into pixels, no EXIF/GPS/timestamps; no post-hoc stripping), QR scanning, minimal footprint.
 
+## Taking pictures
+
+- Photos and videos are saved the way the phone was held, also sideways. The pixels themselves are turned; no orientation tag or any other metadata is written.
+- QR codes are read in photo and QR mode. The full text is shown first; links only open when you tap Open.
+
 ## Image pipe
 
 The button in the top right corner opens the picture page. It shrinks any picture, turns it upright and encodes it again from bare pixels, so EXIF, GPS, XMP and comments stay behind. The original is never touched.

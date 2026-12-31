@@ -3,6 +3,7 @@ import { Theme } from "theme.slint";
 export component TonalIconButton inherits Rectangle {
     in property <image> icon: @image-url("icons/flip-camera.svg");
     in property <bool> enabled: true;
+    in property <angle> turn;
     callback clicked();
     width: 56px;
     height: 56px;
@@ -14,6 +15,8 @@ export component TonalIconButton inherits Rectangle {
         width: 24px;
         height: 24px;
         colorize: Theme.on-secondary-container;
+        transform-rotation: root.turn;
+        animate transform-rotation { duration: 200ms; easing: ease-out; }
     }
     touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
 }

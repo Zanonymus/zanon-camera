@@ -56,6 +56,25 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
+    let weak = ui.as_weak();
+    ui.on_dismiss_qr(move || {
+        if let Some(ui) = weak.upgrade() {
+            ui.set_qr_text("".into());
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_open_link(move |link| {
+        if !qr::is_link(&link) {
+            return;
+        }
+        match std::process::Command::new("xdg-open").arg(link.as_str()).spawn() {
+            Ok(mut child) => {
+                std::thread::spawn(move || child.wait());
+            }
+            Err(e) => toast(&weak, format!("Could not open the link: {e}")),
+        }
+    });
+
     let (flip_tx, flip_rx) = mpsc::channel();
     ui.on_flip(move || {
         let _ = flip_tx.send(());
@@ -108,6 +127,7 @@ fn stream(path: &std::path::Path, weak: &slint::Weak<MainWindow>, latest: &Lates
     let mut stream = camera::open_stream(&opened)?;
     while flips.try_recv().is_ok() {}
     let mut n = 0u32;
+    let mut codes = qr::Tracker::default();
     loop {
         let (buf, meta) = stream.next().map_err(|e| format!("capture failed ({e})"))?;
         if flips.try_recv().is_ok() {
@@ -119,19 +139,14 @@ fn stream(path: &std::path::Path, weak: &slint::Weak<MainWindow>, latest: &Lates
         let data = &buf[..(meta.bytesused as usize).min(buf.len())];
         let Some(frame) = camera::decode(&opened, data) else { continue };
         n += 1;
-        let scanned = n % 5 == 0;
-        let code = if scanned {
-            qr::scan_gray(frame.width as usize, frame.height as usize, &frame.gray()).into_iter().next().unwrap_or_default()
-        } else {
-            String::new()
-        };
+        let code = if n % 5 == 0 { codes.update(qr::scan_first(frame.width as usize, frame.height as usize, frame.gray())) } else { None };
         let pixels = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(&frame.rgb, frame.width, frame.height);
         *latest.lock().unwrap() = Some(frame);
         let _ = weak.upgrade_in_event_loop(move |ui| {
             ui.set_preview(slint::Image::from_rgb8(pixels));
             ui.set_status("".into());
-            if scanned {
-                ui.set_qr_text(code.into());
+            if let Some(code) = code {
+                zanon_camera_ui::show_code(&ui, code);
             }
         });
     }

@@ -11,6 +11,39 @@ pub enum Rotation {
     Cw270,
 }
 
+impl Rotation {
+    /// Rounds to the nearest quarter turn.
+    pub fn from_degrees(degrees: i32) -> Rotation {
+        match (degrees + 45).rem_euclid(360) / 90 {
+            0 => Rotation::None,
+            1 => Rotation::Cw90,
+            2 => Rotation::Cw180,
+            _ => Rotation::Cw270,
+        }
+    }
+
+    /// Rotation that makes a photo upright: `sensor` is how the sensor is mounted, `device` how far
+    /// the phone is turned clockwise from upright, both in degrees.
+    pub fn for_photo(sensor: i32, device: i32, front: bool) -> Rotation {
+        Rotation::from_degrees(if front { sensor - device } else { sensor + device })
+    }
+}
+
+/// How far the phone is turned clockwise from upright (0, 90, 180 or 270), from its accelerometer.
+/// Keeps `last` while the phone lies flat or is held close to a diagonal, so it does not flicker.
+pub fn device_turn(x: f32, y: f32, z: f32, last: i32) -> i32 {
+    let in_plane = x.hypot(y);
+    if in_plane < 3.0 || in_plane < z.abs() * 0.4 {
+        return last;
+    }
+    let angle = (-x).atan2(y).to_degrees().rem_euclid(360.0);
+    let off = (angle - last as f32 + 180.0).rem_euclid(360.0) - 180.0;
+    if off.abs() < 55.0 {
+        return last;
+    }
+    ((angle / 90.0).round() as i32 * 90).rem_euclid(360)
+}
+
 /// A raw RGB8 frame straight from the camera, row-major, no container and no metadata.
 pub struct Frame {
     pub width: u32,
@@ -78,6 +111,54 @@ mod tests {
         assert_eq!((img.width(), img.height()), (20, 40));
         let out = encode_jpeg(frame(40, 20), Rotation::Cw180, 90).unwrap();
         assert_eq!(image::load_from_memory(&out).unwrap().width(), 40);
+    }
+
+    #[test]
+    fn phone_position_from_gravity() {
+        const G: f32 = 9.81;
+        // Android axes: x to the right edge, y to the top; at rest the axis pointing up reads +g.
+        assert_eq!(device_turn(0.0, G, 0.0, 90), 0, "upright");
+        assert_eq!(device_turn(G, 0.0, 0.0, 0), 270, "right edge up = turned left");
+        assert_eq!(device_turn(-G, 0.0, 0.0, 0), 90, "left edge up = turned right");
+        assert_eq!(device_turn(0.0, -G, 0.0, 0), 180, "upside down");
+        for last in [0, 90, 180, 270] {
+            assert_eq!(device_turn(0.3, 0.4, G, last), last, "flat on a table");
+        }
+        assert_eq!(device_turn(-6.9, 6.9, 0.0, 0), 0, "diagonal keeps the old position");
+        assert_eq!(device_turn(-6.9, 6.9, 0.0, 90), 90);
+        assert_eq!(device_turn(-5.0, 0.0, 8.0, 0), 90, "pointing down at a page, sideways");
+    }
+
+    /// Simulates the whole way: a scene, a phone held in any position, the sensor, the saved file.
+    #[test]
+    fn photos_are_upright_in_every_position_without_an_orientation_tag() {
+        // Scene: 60x40 landscape or 40x60 portrait, sky (bright) on top, ground (dark) below.
+        for front in [false, true] {
+            for sensor in [90i32, 270] {
+                for device in [0, 90, 180, 270] {
+                    let sideways = device % 180 == 90;
+                    let (w, h) = if sideways { (64u32, 48u32) } else { (48, 64) };
+                    let scene = RgbImage::from_fn(w, h, |_, y| image::Rgb([if y < h / 2 { 230 } else { 20 }; 3]));
+                    // The sensor sees the scene turned back by exactly the wanted correction.
+                    let turn = if front { sensor - device } else { sensor + device };
+                    let seen = match (360 - turn).rem_euclid(360) {
+                        0 => scene.clone(),
+                        90 => imageops::rotate90(&scene),
+                        180 => imageops::rotate180(&scene),
+                        _ => imageops::rotate270(&scene),
+                    };
+                    assert_eq!(seen.dimensions(), (64, 48), "sensors are always landscape");
+                    let raw = Frame { width: 64, height: 48, rgb: seen.into_raw() };
+                    let jpeg = encode_jpeg(raw, Rotation::for_photo(sensor, device, front), 92).unwrap();
+                    let out = image::load_from_memory(&jpeg).unwrap().into_rgb8();
+                    assert_eq!(out.dimensions(), (w, h), "front {front} sensor {sensor} device {device}");
+                    assert!(out.get_pixel(w / 2, 4)[0] > 200 && out.get_pixel(w / 2, h - 4)[0] < 50);
+                    for m in markers(&jpeg) {
+                        assert!(!(0xE1..=0xEF).contains(&m) && m != 0xFE, "metadata segment {m:#x}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

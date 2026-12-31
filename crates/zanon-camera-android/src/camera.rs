@@ -28,13 +28,24 @@ pub struct Camera {
     targets: Vec<*mut ACameraOutputTarget>,
     preview_reader: ImageReader,
     still_reader: ImageReader,
-    pub rotation: Rotation,
+    /// Turns the preview upright on the screen, which never rotates.
+    rotation: Rotation,
+    sensor: i32,
+    front: bool,
+    video_rotation: Rotation,
     active: (i32, i32, i32, i32),
     sizes: Sizes,
     pub max_zoom: f32,
     pub has_flash: bool,
     zoom: f32,
     torch: bool,
+}
+
+/// One preview picture and what else was asked for.
+pub struct Preview {
+    pub frame: Frame,
+    pub video: Option<(Nv12, i64)>,
+    pub luma: Option<(usize, usize, Vec<u8>)>,
 }
 
 unsafe impl Send for Camera {}
@@ -170,12 +181,7 @@ impl Camera {
                 "setRepeatingRequest",
             )?;
 
-            let rotation = match orientation {
-                90 => Rotation::Cw90,
-                180 => Rotation::Cw180,
-                270 => Rotation::Cw270,
-                _ => Rotation::None,
-            };
+            let rotation = Rotation::from_degrees(orientation);
             Ok(Camera {
                 mgr,
                 device,
@@ -188,6 +194,9 @@ impl Camera {
                 preview_reader,
                 still_reader,
                 rotation,
+                sensor: orientation,
+                front,
+                video_rotation: rotation,
                 sizes,
                 active,
                 max_zoom,
@@ -198,10 +207,20 @@ impl Camera {
         }
     }
 
+    /// Rotation for a picture taken while the phone is turned by `device` degrees.
+    pub fn photo_rotation(&self, device: i32) -> Rotation {
+        Rotation::for_photo(self.sensor, device, self.front)
+    }
+
+    /// Fixes the rotation of the next video; players cannot follow a turn halfway.
+    pub fn set_video_turn(&mut self, device: i32) {
+        self.video_rotation = self.photo_rotation(device);
+    }
+
     /// Video frame size after rotation and 16-pixel alignment.
     pub fn video_size(&self) -> (u32, u32) {
         let (w, h) = (self.sizes.preview.0 as u32, self.sizes.preview.1 as u32);
-        let (w, h) = if matches!(self.rotation, Rotation::Cw90 | Rotation::Cw270) { (h, w) } else { (w, h) };
+        let (w, h) = if matches!(self.video_rotation, Rotation::Cw90 | Rotation::Cw270) { (h, w) } else { (w, h) };
         (w & !15, h & !15)
     }
 
@@ -238,7 +257,8 @@ impl Camera {
     }
 
     /// Latest preview frame, downsampled to roughly 640 px wide and rotated upright.
-    pub fn preview_frame(&self, want_video: bool) -> Option<(Frame, Option<(Nv12, i64)>)> {
+    /// With `want_luma` it also returns the full-size brightness plane for reading QR codes.
+    pub fn preview_frame(&self, want_video: bool, want_luma: bool) -> Option<Preview> {
         let AcquireResult::Image(img) = self.preview_reader.acquire_latest_image().ok()? else { return None };
         let f = yuv_to_frame(&img, 2)?.rotated(self.rotation).ok()?;
         let video = if want_video {
@@ -252,13 +272,20 @@ impl Camera {
                 img.plane_data(2).ok()?,
                 img.plane_row_stride(1).ok()? as usize,
                 img.plane_pixel_stride(1).ok()? as usize,
-                self.rotation,
+                self.video_rotation,
             );
             Some((nv, img.timestamp().ok()?))
         } else {
             None
         };
-        Some((f, video))
+        let luma = if want_luma {
+            let (w, h, stride) = (img.width().ok()? as usize, img.height().ok()? as usize, img.plane_row_stride(0).ok()? as usize);
+            let y = img.plane_data(0).ok()?;
+            Some((w, h, (0..h).flat_map(|r| &y[r * stride..r * stride + w]).copied().collect()))
+        } else {
+            None
+        };
+        Some(Preview { frame: f, video, luma })
     }
 
     pub fn request_still(&self) -> Result<(), String> {
