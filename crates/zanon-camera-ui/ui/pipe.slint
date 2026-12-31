@@ -1,0 +1,505 @@
+import { LineEdit, Slider, Spinner } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { TonalIconButton, Chip } from "buttons.slint";
+
+export struct FilterItem {
+    name: string,
+    thumb: image,
+}
+
+export enum Tool { size, crop, rotate, paint, blur, text, filter }
+
+// Everything the picture page shows and does; the logic lives in pipe_ui.rs.
+export global Pipe {
+    in-out property <bool> open;
+    in property <image> preview;
+    in property <length> image-width: 1px;
+    in property <length> image-height: 1px;
+    in property <bool> loaded;
+    in property <bool> busy;
+    in property <string> info;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    in property <bool> can-share;
+    in-out property <Tool> tool: Tool.size;
+
+    in-out property <int> resize-mode;
+    in-out property <string> size-text;
+    in-out property <float> quality: 70;
+    in-out property <int> format;
+    in-out property <bool> auto-filter;
+    in-out property <bool> auto-share;
+    in-out property <bool> pipe-photos;
+    in-out property <int> filter;
+    in property <[FilterItem]> filters;
+
+    in-out property <float> brush: 5;
+    in-out property <color> color: #e53935;
+    in-out property <bool> picking;
+    in-out property <string> text;
+    in-out property <bool> bold;
+    in-out property <bool> italic;
+    in-out property <bool> underline;
+    in-out property <bool> strikethrough;
+
+    in-out property <float> crop-left: 0;
+    in-out property <float> crop-top: 0;
+    in-out property <float> crop-right: 1;
+    in-out property <float> crop-bottom: 1;
+    in-out property <int> aspect;
+    in-out property <bool> crop-corners: true;
+    in-out property <float> angle;
+
+    callback close();
+    callback pick();
+    callback save();
+    callback share();
+    callback undo();
+    callback redo();
+    callback reset();
+    callback size-changed();
+    callback settings-changed();
+    callback tool-changed();
+    // Finger position as fractions of the picture
+    callback press(float, float);
+    callback drag(float, float);
+    callback release();
+    callback set-aspect(int);
+    callback apply-crop();
+    callback rotate(bool);
+    callback flip(bool);
+    callback straighten(float, bool);
+    callback apply-filter(int);
+}
+
+component ToolButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <Tool> tool;
+    property <bool> selected: Pipe.tool == root.tool;
+    horizontal-stretch: 1;
+    height: 56px;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { touch.clicked(); }
+    Rectangle {
+        y: 2px;
+        width: min(parent.width - 4px, 52px);
+        height: 32px;
+        border-radius: 16px;
+        background: root.selected ? Theme.primary-container : transparent;
+        Image {
+            source: root.icon;
+            width: 22px;
+            height: 22px;
+            colorize: root.selected ? Theme.on-primary-container : Theme.on-surface;
+        }
+    }
+    Text {
+        y: 37px;
+        text: root.label;
+        font-size: 11px;
+        color: Theme.on-surface;
+    }
+    touch := TouchArea {
+        clicked => {
+            Pipe.tool = root.tool;
+            Pipe.tool-changed();
+        }
+    }
+}
+
+component Label inherits Text {
+    color: Theme.on-surface;
+    font-size: 14px;
+    vertical-alignment: center;
+}
+
+// One row of chips that scrolls sideways when the screen is narrow.
+component ChipRow inherits Flickable {
+    in property <length> spacing: 8px;
+    height: 36px;
+    content-width: max(self.width, row.preferred-width);
+    content-height: self.height;
+    row := HorizontalLayout {
+        alignment: start;
+        spacing: root.spacing;
+        @children
+    }
+}
+
+component Swatches inherits ChipRow {
+    TonalIconButton {
+        width: 36px;
+        height: 36px;
+        border-width: Pipe.picking ? 3px : 0px;
+        border-color: Theme.primary;
+        icon: @image-url("icons/picker.svg");
+        clicked => { Pipe.picking = !Pipe.picking; }
+    }
+    Rectangle {
+        width: 36px;
+        height: 36px;
+        border-radius: 8px;
+        border-width: 2px;
+        border-color: Theme.on-surface;
+        background: Pipe.color;
+    }
+    for c in [#000000, #ffffff, #e53935, #fb8c00, #fdd835, #43a047, #00acc1, #1e88e5, #8e24aa, #6d4c41]: Rectangle {
+        width: 36px;
+        height: 36px;
+        border-radius: 18px;
+        border-width: 1px;
+        border-color: Theme.on-surface.with-alpha(0.4);
+        background: c;
+        TouchArea {
+            clicked => {
+                Pipe.color = c;
+                Pipe.picking = false;
+            }
+        }
+    }
+}
+
+component BrushSize inherits HorizontalLayout {
+    spacing: 12px;
+    height: 36px;
+    Label { text: "Size"; }
+    Slider {
+        minimum: 1;
+        maximum: 25;
+        value <=> Pipe.brush;
+    }
+}
+
+component SizePanel inherits VerticalLayout {
+    spacing: 8px;
+    ChipRow {
+        for name[i] in ["Longest side", "Shortest side", "Width", "Height", "Percent"]: Chip {
+            text: name;
+            selected: Pipe.resize-mode == i;
+            clicked => {
+                if ((i == 4) != (Pipe.resize-mode == 4)) { Pipe.size-text = i == 4 ? "50" : "1024"; }
+                Pipe.resize-mode = i;
+                Pipe.size-changed();
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        height: 36px;
+        LineEdit {
+            width: 84px;
+            input-type: number;
+            text <=> Pipe.size-text;
+            accepted => { Pipe.size-changed(); }
+        }
+        ChipRow {
+            for v in Pipe.resize-mode == 4 ? ["25", "50", "75", "100"] : ["640", "1024", "1600", "2048", "4096"]: Chip {
+                text: Pipe.resize-mode == 4 ? v + "%" : v;
+                selected: Pipe.size-text == v;
+                clicked => {
+                    Pipe.size-text = v;
+                    Pipe.size-changed();
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        height: 36px;
+        for name[i] in ["JPEG", "PNG", "WebP"]: Chip {
+            text: name;
+            selected: Pipe.format == i;
+            clicked => {
+                Pipe.format = i;
+                Pipe.settings-changed();
+            }
+        }
+        if Pipe.format == 0: Slider {
+            minimum: 5;
+            maximum: 100;
+            value <=> Pipe.quality;
+            released => { Pipe.settings-changed(); }
+        }
+        if Pipe.format == 0: Label { text: Math.round(Pipe.quality) + "%"; width: 40px; }
+        if Pipe.format != 0: Label { text: "lossless"; }
+    }
+    ChipRow {
+        Chip {
+            text: "Shrink new photos";
+            selected: Pipe.pipe-photos;
+            clicked => {
+                Pipe.pipe-photos = !Pipe.pipe-photos;
+                Pipe.settings-changed();
+            }
+        }
+        if Pipe.can-share: Chip {
+            text: "Share received pictures at once";
+            selected: Pipe.auto-share;
+            clicked => {
+                Pipe.auto-share = !Pipe.auto-share;
+                Pipe.settings-changed();
+            }
+        }
+    }
+}
+
+component CropPanel inherits VerticalLayout {
+    spacing: 8px;
+    alignment: start;
+    ChipRow {
+        for name[i] in ["Free", "1:1", "4:3", "3:4", "16:9", "9:16"]: Chip {
+            text: name;
+            selected: Pipe.aspect == i;
+            clicked => {
+                Pipe.aspect = i;
+                Pipe.set-aspect(i);
+            }
+        }
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 12px;
+        Chip {
+            text: "Crop";
+            selected: true;
+            clicked => { Pipe.apply-crop(); }
+        }
+        Label { text: "Drag a corner, or the middle to move"; }
+    }
+}
+
+component RotatePanel inherits VerticalLayout {
+    spacing: 8px;
+    alignment: start;
+    HorizontalLayout {
+        alignment: start;
+        spacing: 12px;
+        TonalIconButton { width: 44px; height: 44px; icon: @image-url("icons/rotate-left.svg"); clicked => { Pipe.angle = 0; Pipe.rotate(false); } }
+        TonalIconButton { width: 44px; height: 44px; icon: @image-url("icons/rotate.svg"); clicked => { Pipe.angle = 0; Pipe.rotate(true); } }
+        TonalIconButton { width: 44px; height: 44px; icon: @image-url("icons/flip-h.svg"); clicked => { Pipe.angle = 0; Pipe.flip(false); } }
+        TonalIconButton { width: 44px; height: 44px; icon: @image-url("icons/flip-v.svg"); clicked => { Pipe.angle = 0; Pipe.flip(true); } }
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        height: 36px;
+        Slider {
+            minimum: -45;
+            maximum: 45;
+            value <=> Pipe.angle;
+            changed(v) => { Pipe.straighten(v, false); }
+        }
+        Label { text: Math.round(Pipe.angle * 10) / 10 + "°"; width: 48px; }
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        Chip {
+            text: "Straighten";
+            selected: Pipe.angle != 0;
+            clicked => {
+                Pipe.straighten(Pipe.angle, true);
+                Pipe.angle = 0;
+            }
+        }
+        Chip {
+            text: "Cut off corners";
+            selected: Pipe.crop-corners;
+            clicked => {
+                Pipe.crop-corners = !Pipe.crop-corners;
+                if (Pipe.angle != 0) { Pipe.straighten(Pipe.angle, false); }
+            }
+        }
+    }
+}
+
+component TextPanel inherits VerticalLayout {
+    spacing: 8px;
+    alignment: start;
+    HorizontalLayout {
+        spacing: 8px;
+        height: 36px;
+        LineEdit {
+            placeholder-text: "Text, then tap the picture";
+            text <=> Pipe.text;
+        }
+    }
+    Swatches { }
+    BrushSize { }
+    ChipRow {
+        Chip { text: "Bold"; selected: Pipe.bold; clicked => { Pipe.bold = !Pipe.bold; } }
+        Chip { text: "Italic"; selected: Pipe.italic; clicked => { Pipe.italic = !Pipe.italic; } }
+        Chip { text: "Underline"; selected: Pipe.underline; clicked => { Pipe.underline = !Pipe.underline; } }
+        Chip { text: "Strike"; selected: Pipe.strikethrough; clicked => { Pipe.strikethrough = !Pipe.strikethrough; } }
+    }
+}
+
+component FilterPanel inherits VerticalLayout {
+    spacing: 8px;
+    alignment: start;
+    Flickable {
+        height: 116px;
+        content-width: max(self.width, strip.preferred-width);
+        content-height: self.height;
+        strip := HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            for f[i] in Pipe.filters: Rectangle {
+                width: 88px;
+                border-radius: 12px;
+                background: Pipe.filter == i ? Theme.primary-container : Theme.secondary-container;
+                clip: true;
+                Image { y: 4px; width: 80px; height: 80px; source: f.thumb; image-fit: contain; }
+                Text { y: 92px; text: f.name; font-size: 12px; color: Pipe.filter == i ? Theme.on-primary-container : Theme.on-secondary-container; }
+                TouchArea { clicked => { Pipe.filter = i; Pipe.apply-filter(i); } }
+            }
+        }
+    }
+    HorizontalLayout {
+        alignment: start;
+        Chip {
+            text: "Use on every picture";
+            selected: Pipe.auto-filter;
+            clicked => {
+                Pipe.auto-filter = !Pipe.auto-filter;
+                Pipe.settings-changed();
+            }
+        }
+    }
+}
+
+// Dimmed surroundings and frame of the crop tool
+component CropFrame inherits Rectangle {
+    property <length> l: Pipe.crop-left * self.width;
+    property <length> t: Pipe.crop-top * self.height;
+    property <length> r: Pipe.crop-right * self.width;
+    property <length> b: Pipe.crop-bottom * self.height;
+    Rectangle { x: 0; y: 0; width: 100%; height: root.t; background: #000000a0; }
+    Rectangle { x: 0; y: root.b; width: 100%; height: parent.height - root.b; background: #000000a0; }
+    Rectangle { x: 0; y: root.t; width: root.l; height: root.b - root.t; background: #000000a0; }
+    Rectangle { x: root.r; y: root.t; width: parent.width - root.r; height: root.b - root.t; background: #000000a0; }
+    Rectangle { x: root.l; y: root.t; width: root.r - root.l; height: root.b - root.t; border-width: 2px; border-color: #ffffff; }
+    for c in [{ x: root.l, y: root.t }, { x: root.r, y: root.t }, { x: root.l, y: root.b }, { x: root.r, y: root.b }]: Rectangle {
+        x: c.x - self.width / 2;
+        y: c.y - self.height / 2;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        border-width: 2px;
+        border-color: #ffffff;
+        background: Theme.primary;
+    }
+}
+
+export component PipeScreen inherits Rectangle {
+    background: Theme.surface;
+    TouchArea { } // keeps touches away from the camera page below
+
+    VerticalLayout {
+        padding: 12px;
+        padding-top: 32px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            height: 48px;
+            TonalIconButton { width: 48px; height: 48px; icon: @image-url("icons/back.svg"); clicked => { Pipe.close(); } }
+            Rectangle { horizontal-stretch: 1; }
+            TonalIconButton { width: 48px; height: 48px; icon: @image-url("icons/undo.svg"); enabled: Pipe.can-undo; clicked => { Pipe.undo(); } }
+            TonalIconButton { width: 48px; height: 48px; icon: @image-url("icons/redo.svg"); enabled: Pipe.can-redo; clicked => { Pipe.redo(); } }
+            TonalIconButton { width: 48px; height: 48px; icon: @image-url("icons/open.svg"); clicked => { Pipe.pick(); } }
+        }
+
+        view := Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+            property <float> scale: min(self.width / Pipe.image-width, self.height / Pipe.image-height);
+            if !Pipe.loaded && !Pipe.busy: VerticalLayout {
+                alignment: center;
+                spacing: 16px;
+                Text {
+                    text: "Make a picture smaller and remove its metadata before you share it.";
+                    color: Theme.on-surface;
+                    font-size: 16px;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    Chip { text: "Choose pictures"; selected: true; clicked => { Pipe.pick(); } }
+                }
+            }
+            if Pipe.loaded: Rectangle {
+                width: Pipe.image-width * view.scale;
+                height: Pipe.image-height * view.scale;
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: Pipe.preview;
+                    image-fit: fill;
+                }
+                if Pipe.tool == Tool.crop: CropFrame { width: 100%; height: 100%; }
+                touch := TouchArea {
+                    pointer-event(e) => {
+                        if (e.kind == PointerEventKind.down) {
+                            Pipe.press(self.mouse-x / self.width, self.mouse-y / self.height);
+                        } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                            Pipe.release();
+                        }
+                    }
+                    moved => { Pipe.drag(self.mouse-x / self.width, self.mouse-y / self.height); }
+                }
+            }
+            if Pipe.busy: Spinner { width: 48px; height: 48px; indeterminate: true; }
+        }
+
+        Text {
+            text: Pipe.info;
+            color: Theme.on-surface;
+            font-size: 13px;
+            horizontal-alignment: center;
+            height: 18px;
+            overflow: elide;
+        }
+
+        Rectangle {
+            height: 168px;
+            clip: true;
+            if Pipe.tool == Tool.size: SizePanel { width: 100%; height: 100%; }
+            if Pipe.tool == Tool.crop: CropPanel { width: 100%; height: 100%; }
+            if Pipe.tool == Tool.rotate: RotatePanel { width: 100%; height: 100%; }
+            if Pipe.tool == Tool.paint: VerticalLayout { alignment: start; spacing: 8px; Swatches { } BrushSize { } }
+            if Pipe.tool == Tool.blur: VerticalLayout {
+                alignment: start;
+                spacing: 8px;
+                BrushSize { }
+                Text { text: "Rub over faces, names or number plates."; color: Theme.on-surface; font-size: 14px; wrap: word-wrap; }
+            }
+            if Pipe.tool == Tool.text: TextPanel { width: 100%; height: 100%; }
+            if Pipe.tool == Tool.filter: FilterPanel { width: 100%; height: 100%; }
+        }
+
+        HorizontalLayout {
+            height: 56px;
+            ToolButton { tool: Tool.size; label: "Size"; icon: @image-url("icons/size.svg"); }
+            ToolButton { tool: Tool.crop; label: "Crop"; icon: @image-url("icons/crop.svg"); }
+            ToolButton { tool: Tool.rotate; label: "Rotate"; icon: @image-url("icons/rotate.svg"); }
+            ToolButton { tool: Tool.paint; label: "Paint"; icon: @image-url("icons/paint.svg"); }
+            ToolButton { tool: Tool.blur; label: "Blur"; icon: @image-url("icons/blur.svg"); }
+            ToolButton { tool: Tool.text; label: "Text"; icon: @image-url("icons/text.svg"); }
+            ToolButton { tool: Tool.filter; label: "Filter"; icon: @image-url("icons/filter.svg"); }
+        }
+
+        HorizontalLayout {
+            height: 44px;
+            alignment: space-between;
+            Chip { height: 44px; border-radius: 22px; text: "Start over"; opacity: Pipe.loaded ? 1 : 0.35; clicked => { Pipe.reset(); } }
+            HorizontalLayout {
+                spacing: 8px;
+                Chip { height: 44px; border-radius: 22px; text: "Save"; selected: !Pipe.can-share; opacity: Pipe.loaded ? 1 : 0.35; clicked => { Pipe.save(); } }
+                if Pipe.can-share: Chip { height: 44px; border-radius: 22px; text: "Share"; selected: true; opacity: Pipe.loaded ? 1 : 0.35; clicked => { Pipe.share(); } }
+            }
+        }
+    }
+}

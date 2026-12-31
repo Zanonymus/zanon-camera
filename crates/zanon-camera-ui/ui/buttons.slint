@@ -1,0 +1,43 @@
+import { Theme } from "theme.slint";
+
+export component TonalIconButton inherits Rectangle {
+    in property <image> icon: @image-url("icons/flip-camera.svg");
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 56px;
+    height: 56px;
+    border-radius: 28px;
+    opacity: root.enabled ? 1 : 0.35;
+    background: touch.pressed ? Theme.on-secondary-container.with-alpha(0.3) : Theme.secondary-container.with-alpha(0.85);
+    Image {
+        source: root.icon;
+        width: 24px;
+        height: 24px;
+        colorize: Theme.on-secondary-container;
+    }
+    touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+// Small pill used for choices and toggles.
+export component Chip inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked();
+    height: 36px;
+    width: label.preferred-width + 28px;
+    border-radius: 18px;
+    background: root.selected ? Theme.primary : Theme.secondary-container;
+    opacity: touch.pressed ? 0.7 : 1;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
+    label := Text {
+        text: root.text;
+        color: root.selected ? Theme.on-primary : Theme.on-secondary-container;
+        font-size: 14px;
+        font-weight: 600;
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}

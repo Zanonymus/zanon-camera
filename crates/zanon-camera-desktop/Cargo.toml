@@ -9,6 +9,7 @@ zanon-camera-core = { path = "../zanon-camera-core" }
 zanon-camera-ui = { path = "../zanon-camera-ui" }
 slint = { workspace = true, features = ["backend-winit", "renderer-software"] }
 v4l = "0.14.0"
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 
 
 [package.metadata.deb]

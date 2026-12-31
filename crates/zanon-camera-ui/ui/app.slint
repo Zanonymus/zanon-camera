@@ -1,34 +1,8 @@
-import { Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { TonalIconButton } from "buttons.slint";
+import { Pipe, PipeScreen } from "pipe.slint";
 
-// Material 3 colour roles. Defaults follow the OS light/dark scheme; Android overwrites them with Material You colours.
-export global Theme {
-    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
-    in-out property <color> primary: dark ? #d0bcff : #6750a4;
-    in-out property <color> on-primary: dark ? #381e72 : #ffffff;
-    in-out property <color> primary-container: dark ? #4f378b : #eaddff;
-    in-out property <color> on-primary-container: dark ? #eaddff : #21005d;
-    in-out property <color> secondary-container: dark ? #4a4458 : #e8def8;
-    in-out property <color> on-secondary-container: dark ? #e8def8 : #1d192b;
-    in-out property <color> surface: dark ? #141218 : #fef7ff;
-    in-out property <color> surface-container: dark ? #211f26 : #f3edf7;
-    in-out property <color> on-surface: dark ? #e6e0e9 : #1d1b20;
-}
-
-component TonalIconButton inherits Rectangle {
-    in property <image> icon: @image-url("icons/flip-camera.svg");
-    callback clicked();
-    width: 56px;
-    height: 56px;
-    border-radius: 28px;
-    background: touch.pressed ? Theme.on-secondary-container.with-alpha(0.3) : Theme.secondary-container.with-alpha(0.85);
-    Image {
-        source: root.icon;
-        width: 24px;
-        height: 24px;
-        colorize: Theme.on-secondary-container;
-    }
-    touch := TouchArea { clicked => { root.clicked(); } }
-}
+export { Theme, Pipe }
 
 component Shutter inherits Rectangle {
     in property <bool> video;
@@ -73,6 +47,8 @@ export component MainWindow inherits Window {
     callback shutter();
     callback flip();
     callback dismiss-qr();
+    // Shrink, clean and edit pictures; opens the last photo if there is one.
+    callback open-pipe();
     title: "Camera";
     preferred-width: 420px;
     preferred-height: 800px;
@@ -247,11 +223,23 @@ export component MainWindow inherits Window {
         TouchArea { clicked => { root.dismiss-qr(); } }
     }
 
+    if !root.recording: TonalIconButton {
+        x: parent.width - self.width - 16px;
+        y: 24px;
+        icon: @image-url("icons/pipe.svg");
+        clicked => { root.open-pipe(); }
+    }
+
+    if Pipe.open: PipeScreen {
+        width: parent.width;
+        height: parent.height;
+    }
+
     // Saved confirmation
     if root.toast != "": Rectangle {
         x: (parent.width - self.width) / 2;
         y: parent.height - 250px;
-        width: toast-text.preferred-width + 40px;
+        width: min(toast-text.preferred-width + 40px, parent.width - 24px);
         height: 44px;
         border-radius: 22px;
         background: Theme.primary-container;
@@ -261,6 +249,8 @@ export component MainWindow inherits Window {
             font-size: 14px;
             vertical-alignment: center;
             horizontal-alignment: center;
+            overflow: elide;
+            width: min(self.preferred-width, root.width - 48px);
         }
     }
 }

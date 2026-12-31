@@ -2,8 +2,9 @@
 Type=Application
 Name=Camera
 GenericName=Privacy camera
-Comment=Take photos and scan QR codes without leaving metadata
-Exec=zanon-camera
+Comment=Take photos and scan QR codes, shrink and share pictures without leaving metadata
+Exec=zanon-camera %F
+MimeType=image/jpeg;image/png;image/webp;
 Icon=org.zanon.camera
 Categories=Graphics;Photography;
 StartupWMClass=zanon-camera-desktop

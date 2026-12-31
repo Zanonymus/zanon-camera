@@ -1,5 +1,7 @@
 slint::include_modules!();
 
+pub mod pipe_ui;
+
 pub use slint::Rgb8Pixel;
 
 pub fn rgb(hex: u32) -> slint::Color {
