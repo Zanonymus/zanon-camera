@@ -393,12 +393,15 @@ component CropFrame inherits Rectangle {
 }
 
 export component PipeScreen inherits Rectangle {
+    in property <length> edge-top;
+    in property <length> edge-bottom;
     background: Theme.surface;
     TouchArea { } // keeps touches away from the camera page below
 
     VerticalLayout {
         padding: 12px;
-        padding-top: 32px;
+        padding-top: root.edge-top;
+        padding-bottom: max(12px, root.edge-bottom);
         spacing: 8px;
 
         HorizontalLayout {

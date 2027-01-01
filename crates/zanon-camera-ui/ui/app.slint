@@ -55,6 +55,12 @@ export component MainWindow inherits Window {
     callback open-link(string);
     // Shrink, clean and edit pictures; opens the last photo if there is one.
     callback open-pipe();
+    // Room kept free at the screen edges. On phones: below the status bar and camera cutout, with
+    // space for a "dynamic island", and above the navigation buttons. The minimums are for phones
+    // that do not report their bars.
+    property <bool> phone: Platform.os == OperatingSystemType.android;
+    in property <length> edge-top: root.phone ? max(root.safe-area-insets.top, 32px) + 40px : 24px;
+    in property <length> edge-bottom: root.phone ? max(root.safe-area-insets.bottom, 48px) + 16px : 0px;
     title: "Camera";
     preferred-width: 420px;
     preferred-height: 800px;
@@ -64,7 +70,9 @@ export component MainWindow inherits Window {
         source: root.preview;
         image-fit: contain;
         width: parent.width;
-        height: parent.height;
+        y: 0px;
+        // Moves the picture up a little where the controls need more room
+        height: parent.height - (root.phone ? root.edge-bottom + 60px : 0px);
     }
 
     // One-finger drag: up zooms in, down zooms out (Slint gets no multi-touch pinch on Android)
@@ -96,7 +104,7 @@ export component MainWindow inherits Window {
     // Bottom controls
     Rectangle {
         y: parent.height - self.height;
-        height: 200px;
+        height: 200px + root.edge-bottom;
         width: parent.width;
         background: @linear-gradient(180deg, #00000000 0%, #000000aa 100%);
 
@@ -186,7 +194,7 @@ export component MainWindow inherits Window {
     // Top bar: flash mode
     if root.recording: Rectangle {
         x: (parent.width - self.width) / 2;
-        y: 28px;
+        y: root.edge-top;
         width: 92px;
         height: 36px;
         border-radius: 18px;
@@ -196,7 +204,7 @@ export component MainWindow inherits Window {
     }
     if root.flash-available: TonalIconButton {
         x: 16px;
-        y: 24px;
+        y: root.edge-top;
         turn: root.icon-turn;
         icon: root.flash-mode == 0 ? @image-url("icons/flash-off.svg") : root.flash-mode == 1 ? @image-url("icons/flash-auto.svg") : root.flash-mode == 2 ? @image-url("icons/flash-on.svg") : @image-url("icons/torch.svg");
         clicked => {
@@ -206,7 +214,7 @@ export component MainWindow inherits Window {
     }
     if root.zoom > 1.05 && !root.recording: Rectangle {
         x: (parent.width - self.width) / 2;
-        y: 32px;
+        y: root.edge-top + 12px;
         width: 64px;
         height: 32px;
         border-radius: 16px;
@@ -216,14 +224,14 @@ export component MainWindow inherits Window {
 
     if !root.recording: TonalIconButton {
         x: parent.width - self.width - 16px;
-        y: 24px;
+        y: root.edge-top;
         icon: @image-url("icons/pipe.svg");
         turn: root.icon-turn;
         clicked => { root.open-pipe(); }
     }
 
     if root.mode == 2 && root.qr-text == "": Rectangle {
-        y: (parent.height - 200px - self.height) / 2;
+        y: (parent.height - 200px - root.edge-bottom + root.edge-top - self.height) / 2;
         width: min(parent.width - 96px, 280px);
         height: self.width;
         border-radius: 24px;
@@ -234,7 +242,7 @@ export component MainWindow inherits Window {
     // QR result card (Material tonal surface)
     if root.qr-text != "": Rectangle {
         x: 16px;
-        y: 24px;
+        y: root.edge-top;
         width: parent.width - 32px;
         height: card.preferred-height;
         border-radius: 20px;
@@ -286,6 +294,8 @@ export component MainWindow inherits Window {
     }
 
     if Pipe.open: PipeScreen {
+        edge-top: root.edge-top;
+        edge-bottom: root.edge-bottom;
         width: parent.width;
         height: parent.height;
     }
@@ -293,7 +303,7 @@ export component MainWindow inherits Window {
     // Saved confirmation
     if root.toast != "": Rectangle {
         x: (parent.width - self.width) / 2;
-        y: parent.height - 250px;
+        y: parent.height - root.edge-bottom - 306px;
         width: min(toast-text.preferred-width + 40px, parent.width - 24px);
         height: 44px;
         border-radius: 22px;
